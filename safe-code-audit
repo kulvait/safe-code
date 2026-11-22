@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# != 1 || ! "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$ ]]; then
+    echo "Usage: safe-code-audit AUDIT_ID" >&2
+    exit 2
+fi
+
+if ! command -v tmux >/dev/null; then
+    echo "Error: tmux is not installed or not in PATH." >&2
+    exit 1
+fi
+
+runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+socket="$runtime/safe-code-audit/$1/tmux.sock"
+
+if [[ ! -S "$socket" ]]; then
+    echo "Error: no audit socket found at $socket" >&2
+    exit 1
+fi
+
+exec env -u TMUX tmux -S "$socket" attach-session
