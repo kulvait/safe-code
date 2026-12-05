@@ -358,6 +358,129 @@ Use `=./mydata` for a project-relative mount, not `=~/mydata`: `~` is shell
 home-directory syntax, not a working-directory marker, and the launcher does
 not expand it.
 
+## Privacy and network best practices
+
+These settings reduce particular data flows; they do not turn off networking.
+Prompts, tool results, and any code included in the conversation can still be
+sent to the selected model provider. Review provider terms, project permissions,
+plugins, MCP servers, and the data you expose before starting a session.
+Settings and policies can change between versions.
+
+### Claude Code
+
+Merge the following into the existing `$HOME/.claude/settings.json`, or into
+`settings.json` in the directory selected by `--config-dir` or
+`SAFE_CLAUDECODE_CONFIG`. Preserve any existing settings; do not overwrite
+the file blindly.
+
+```json
+{
+  "env": {
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
+  }
+}
+```
+
+Anthropic documents this as disabling nonessential traffic including telemetry,
+error reporting, feedback commands, session quality surveys, and auto-updates.
+It also disables feature-flag fetching, which can make features such as Remote
+Control unavailable. Keep Claude Code updated manually. For narrower controls,
+`DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, `DISABLE_FEEDBACK_COMMAND`,
+and `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY` can each be set to `"1"` in `env`.
+The nonessential-traffic variable treats even `"0"` or `"false"` as enabled;
+remove it to restore that traffic.
+
+If feedback is enabled, `/feedback`, `/bug`, and `/share` can submit
+conversation history including code to Anthropic; shared transcripts are
+retained for five years. Review the selected history and avoid including
+credentials or sensitive content. Anthropic describes known-token redaction
+for some feedback flows, not a guarantee that all secrets are removed. A
+session rating alone does not include the transcript; a separate opt-in
+follow-up may request it. Some third-party provider configurations save
+feedback locally instead of uploading it. See
+[Anthropic's data usage documentation](https://code.claude.com/docs/en/data-usage).
+
+Separately, WebFetch normally sends the **hostname**, not the full URL or page
+contents, to Anthropic for a domain safety blocklist check, even with
+nonessential traffic disabled or another provider selected. To skip the check,
+add this top-level setting to the same file:
+
+```json
+{
+  "skipWebFetchPreflight": true
+}
+```
+
+This removes the blocklist protection. Use
+[WebFetch permission rules](https://code.claude.com/docs/en/permissions#webfetch)
+if domain restrictions are needed; neither setting prevents other network
+access. See [settings](https://code.claude.com/docs/en/settings) and the
+[environment variable reference](https://code.claude.com/docs/en/env-vars).
+
+Model training is an **account preference**, not a `TRAINING` environment
+variable. For consumer accounts, review the model-improvement choice at
+[Claude data privacy controls](https://claude.ai/settings/data-privacy-controls).
+Anthropic documents five-year retention when model improvement is allowed and
+30 days when it is not; commercial accounts and feedback submissions have
+different terms and exceptions. Local session files also persist in the
+mounted config directory; server retention settings do not remove them.
+
+Your config then might look like this:
+
+```json
+{
+  "skipWebFetchPreflight": false,
+  "env": {
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "DISABLE_TELEMETRY": "1",
+    "DISABLE_ERROR_REPORTING": "1",
+    "DISABLE_FEEDBACK_COMMAND": "1",
+    "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1"
+  }
+}
+```
+
+Last four environment variables are not required when the nonessential-traffic variable is set, but they are included for the record.
+
+Note that ~/.claude/settings.json is mounted read/write in the sandbox under `/sandbox-config/claude/settings.json`.
+
+You can check by running `/config` in the Clade which settings are active.
+
+### OpenCode V2
+
+Merge settings into `${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json`,
+or `opencode.json` in the directory selected by `--config-dir` or
+`SAFE_OPENCODE_CONFIG`. For example:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "update": "disable",
+  "websearch": false
+}
+```
+
+`update: "disable"` skips update checks, so update manually. `websearch: false`
+removes the web search tool from model requests; it does not block other
+network access. Project and system configuration can override global settings,
+although OpenCode ignores project-level `update` values.
+See [OpenCode configuration](https://opencode.ai/docs/config/) and
+[web search](https://opencode.ai/docs/websearch/).
+
+The V2 upstream [observability implementation](https://github.com/anomalyco/opencode/blob/dev/packages/util/src/observability/otlp.ts)
+exports OpenTelemetry logs and traces when `OTEL_EXPORTER_OTLP_ENDPOINT` is
+configured. Unset it in the launch environment if you do not intend to export
+to a collector. Local logs and sessions can still persist in the mounted data
+directory. This is not a blanket guarantee that all other network traffic is
+disabled; no equivalent blanket telemetry or WebFetch preflight switch has been
+verified here.
+
+Training and retention depend on the selected provider and model, not just
+OpenCode. Check the provider's terms. For OpenCode-hosted models, review the
+[model privacy notes](https://opencode.ai/docs/console/models/#privacy) and
+the workspace **Settings > Privacy** controls; free-model exceptions may
+still apply.
+
 ## Testing
 
 Run test scripts

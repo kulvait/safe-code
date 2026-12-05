@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+agent="$1"
+shift
+export RTK_TELEMETRY_DISABLED=1
+# RTK only looks for hooks in the persistent config, not the session-only setup used here.
+export RTK_SUPPRESS_HOOK_WARNING=1
+export RTK_INSTALL_DIR="$HOME/.local/bin"
+export PATH="$RTK_INSTALL_DIR:$PATH"
+unset RTK_SKIP_CHECKSUM
+
+mkdir -p "$RTK_INSTALL_DIR"
+ln -s /opt/safe-code-awk "$RTK_INSTALL_DIR/awk"
+curl -fsSL https://raw.githubusercontent.com/rtk-ai/rtk/refs/heads/master/install.sh |
+    sh
+
+cleanup() {
+    local status=$?
+    trap - EXIT
+    if [[ "$agent" == claude ]]; then
+        if [[ -L "$HOME/.claude" ]]; then
+            echo "Error: refusing RTK cleanup through a symlinked Claude config" >&2
+            [[ "$status" != 0 ]] || status=1
+        elif ! CLAUDE_CONFIG_DIR="$HOME/.claude" rtk init -g --uninstall; then
+            echo "Error: RTK cleanup failed" >&2
+            [[ "$status" != 0 ]] || status=1
+        fi
+    else
+        if [[ -L "$HOME/.claude" || -L "$HOME/.config" || -L "$HOME/.config/opencode" || -L "$HOME/.config/opencode/plugins" ]]; then
+            echo "Error: refusing RTK cleanup through a symlinked OpenCode config" >&2
+            [[ "$status" != 0 ]] || status=1
+        elif ! rtk init -g --opencode --uninstall; then
+            echo "Error: RTK cleanup failed" >&2
+            [[ "$status" != 0 ]] || status=1
+        fi
+    fi
+    exit "$status"
+}
+if [[ "$agent" == claude ]]; then
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    CLAUDE_CONFIG_DIR="$HOME/.claude" rtk init -g --no-patch
+    cat > "$HOME/settings-rtk.json" <<'EOF'
+{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"rtk hook claude"}]}]}}
+EOF
+    "$@" --settings "$HOME/settings-rtk.json"
+elif [[ "$agent" == opencode ]]; then
+    original_config="$XDG_CONFIG_HOME/opencode"
+    export XDG_CONFIG_HOME="$HOME/.config"
+    export CLAUDE_CONFIG_DIR="$HOME/.claude"
+    mkdir -p "$XDG_CONFIG_HOME/opencode"
+    cp -a "$original_config/." "$XDG_CONFIG_HOME/opencode/"
+    if [[ -L "$XDG_CONFIG_HOME/opencode/plugins" ]]; then
+        echo "Error: --rtk does not support a symlinked OpenCode plugins directory" >&2
+        exit 1
+    fi
+    if [[ -d "$XDG_CONFIG_HOME/opencode/plugins/rtk.ts" && ! -L "$XDG_CONFIG_HOME/opencode/plugins/rtk.ts" ]]; then
+        echo "Error: OpenCode plugins/rtk.ts is a directory" >&2
+        exit 1
+    fi
+    rm -f -- "$XDG_CONFIG_HOME/opencode/plugins/rtk.ts"
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    rtk init -g --opencode --auto-patch
+    if [[ ! -f "$XDG_CONFIG_HOME/opencode/plugins/rtk.ts" ]]; then
+        echo "Error: RTK did not install the OpenCode plugin" >&2
+        exit 1
+    fi
+    "$@"
+else
+    echo "Error: unknown RTK agent: $agent" >&2
+    exit 2
+fi

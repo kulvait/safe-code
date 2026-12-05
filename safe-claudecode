@@ -20,6 +20,7 @@ LINK_TARGETS=()
 LINK_MODES=()
 DRY_RUN=0
 TMUX_ID=""
+RTK=0
 
 usage() {
     cat <<'EOF'
@@ -41,6 +42,7 @@ Options:
   --resume                Continue the most recent session
   --resume ID             Resume a specific session
   --tmux AUDIT_ID         Start a separate tmux control shell in the sandbox
+  --rtk                   Install and enable RTK for this sandbox session
   --dry-run               Open an interactive shell in the sandbox without starting Claude Code
   --help, -h              Show this help
 
@@ -86,6 +88,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --rw)
             MODE="rw"
+            shift
+            ;;
+        --rtk)
+            RTK=1
             shift
             ;;
         --link-ro|--link-rw)
@@ -326,6 +332,9 @@ RESERVED_MOUNTS=(/usr /bin /lib /lib64 /etc/hosts /etc/resolv.conf /etc/nsswitch
 if [[ -n "$TMUX_ID" ]]; then
     RESERVED_MOUNTS+=(/run/safe-code-audit /opt/safe-code-tmux)
 fi
+if [[ "$RTK" == 1 && "$DRY_RUN" == 0 ]]; then
+    RESERVED_MOUNTS+=(/opt/safe-code-rtk /opt/safe-code-awk)
+fi
 NAMED_TARGETS=()
 for target in "${RO_TARGETS[@]}" "${RW_TARGETS[@]}"; do
     [[ -n "$target" ]] || continue
@@ -532,6 +541,11 @@ if [[ -n "$PYTHON_ENV" ]]; then
     ARGS+=(--setenv VIRTUAL_ENV "$PYTHON_ENV")
 fi
 
+if [[ "$RTK" == 1 && "$DRY_RUN" == 0 ]]; then
+    PATH_VALUE="/tmp/home/.local/bin:$PATH_VALUE"
+    ARGS+=(--setenv RTK_TELEMETRY_DISABLED 1)
+fi
+
 ARGS+=(
     --setenv HOME /tmp/home
     --setenv CLAUDE_CONFIG_DIR /sandbox-config/claude
@@ -550,6 +564,25 @@ elif [[ -n "$RESUME" ]]; then
     CLAUDE_ARGS+=(--resume "$RESUME")
 fi
 CLAUDE_ARGS+=("$@")
+
+if [[ "$RTK" == 1 && "$DRY_RUN" == 0 ]]; then
+    for arg in "${CLAUDE_ARGS[@]}"; do
+        if [[ "$arg" == --settings || "$arg" == --settings=* ]]; then
+            echo "Error: --rtk cannot be combined with Claude Code --settings" >&2
+            exit 2
+        fi
+    done
+    RTK_HELPER="$(dirname -- "$(realpath -e -- "${BASH_SOURCE[0]}")")/safe-code-rtk"
+    if ! AWK_BIN="$(command -v awk)"; then
+        echo "Error: --rtk requires awk for the RTK installer" >&2
+        exit 1
+    fi
+    AWK_BIN="$(readlink -f -- "$AWK_BIN")"
+    ARGS+=(--ro-bind "$RTK_HELPER" /opt/safe-code-rtk --ro-bind "$AWK_BIN" /opt/safe-code-awk)
+    AGENT_COMMAND=(/bin/bash /opt/safe-code-rtk claude "/opt/claude-code-bin/$CLAUDE_NAME" "${CLAUDE_ARGS[@]}")
+else
+    AGENT_COMMAND=("/opt/claude-code-bin/$CLAUDE_NAME" "${CLAUDE_ARGS[@]}")
+fi
 
 for i in "${!LINK_PATHS[@]}"; do
     check_link_target "${LINK_PATHS[$i]}" "${LINK_TARGETS[$i]}"
@@ -591,10 +624,8 @@ if [[ "$DRY_RUN" == 1 ]]; then
 else
     echo "Starting Claude Code in the sandbox..."
     if [[ -z "$TMUX_ID" ]]; then
-        exec "$BWRAP" "${ARGS[@]}" \
-            "/opt/claude-code-bin/$CLAUDE_NAME" \
-            "${CLAUDE_ARGS[@]}"
+        exec "$BWRAP" "${ARGS[@]}" "${AGENT_COMMAND[@]}"
     fi
     source "$(dirname -- "$(realpath -e -- "${BASH_SOURCE[0]}")")/safe-code-tmux"
-    run_with_tmux "$BWRAP" "/opt/claude-code-bin/$CLAUDE_NAME" "${CLAUDE_ARGS[@]}"
+    run_with_tmux "$BWRAP" "${AGENT_COMMAND[@]}"
 fi
